@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<title>wireshark_view</title>
+<style>
+:root{--bg:#0b1220;--panel:#0e1626;--bd:#25324b;--tx:#dbe5f3;--mu:#8fa0b8;--sel:#2f6fed;--hl:#f5c542;--pr:#27406b}
+*{box-sizing:border-box}html,body{margin:0;height:100%;background:var(--bg);color:var(--tx);
+font:12px/1.35 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;overflow:hidden}
+#app{display:flex;flex-direction:column;height:100vh;border:1px solid var(--bd);border-radius:6px;overflow:hidden}
+#status{padding:3px 8px;background:#101a2d;border-bottom:1px solid var(--bd);color:var(--mu);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#top{flex:0 0 auto;min-height:80px;overflow:auto;position:relative;background:var(--panel)}
+table{border-collapse:collapse;table-layout:fixed;width:100%}
+thead th{position:sticky;top:0;background:#16233b;color:var(--mu);text-align:left;font-weight:600;padding:2px 6px;border-bottom:1px solid var(--bd);border-right:1px solid #1d2a43;z-index:2}
+td{padding:1px 6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;border-right:1px solid rgba(255,255,255,.04)}
+tbody tr{cursor:default;color:#101624}
+tbody tr.c-{color:var(--tx)}
+tr.c-tcp{background:#d9d8ff}tr.c-udp{background:#cde6fb}tr.c-http{background:#d5f7c1}tr.c-arp{background:#f4ead0}
+tr.c-icmp{background:#f6d4fa}tr.c-synfin{background:#b9b9b9}tr.c-rst{background:#a40000;color:#ffffb0}
+tr.c-badtcp{background:#14181f;color:#ff7b7b}
+tr.nd{opacity:.72;font-style:italic}
+tr.sel{background:var(--sel)!important;color:#fff!important;opacity:1}
+td.v-attack{font-weight:700}tr:not(.sel) td.v-attack{color:#b00020}tr.c-rst:not(.sel) td.v-attack,tr.c-badtcp:not(.sel) td.v-attack{color:#ffd0d0}
+#split-h{flex:0 0 5px;background:#16233b;cursor:row-resize;border-top:1px solid var(--bd);border-bottom:1px solid var(--bd)}
+#split-h:hover,#split-v:hover{background:var(--sel)}
+#bottom{flex:1 1 auto;display:flex;min-height:60px;overflow:hidden}
+#tree{flex:0 0 55%;overflow:auto;background:var(--panel);padding:3px 0;position:relative}
+#split-v{flex:0 0 5px;background:#16233b;cursor:col-resize;border-left:1px solid var(--bd);border-right:1px solid var(--bd)}
+#bytes{flex:1 1 auto;display:flex;flex-direction:column;min-width:120px;background:var(--panel);overflow:hidden}
+#tabs{flex:0 0 auto;display:flex;gap:2px;background:#101a2d;border-bottom:1px solid var(--bd)}
+#tabs button{background:none;border:0;border-bottom:2px solid transparent;color:var(--mu);padding:3px 9px;cursor:pointer;font:inherit}
+#tabs button.on{color:var(--tx);border-bottom-color:var(--sel)}
+#hex{flex:1 1 auto;overflow:auto;padding:4px 6px;white-space:pre}
+.tn{white-space:nowrap;cursor:default;padding:0 6px;line-height:1.5}
+.tn:hover{background:#18253f}.tn.on{background:var(--sel);color:#fff}
+.tn .ar{display:inline-block;width:14px;color:var(--mu);cursor:pointer;user-select:none}.tn.on .ar{color:#fff}
+.tn.p{font-weight:700}.tn .hid{color:var(--mu);font-style:italic}.tn .nb{color:var(--mu)}
+.empty{padding:14px;color:var(--mu);font-family:system-ui,sans-serif}
+.off{color:var(--mu)}.asc{color:#a9c1e8}
+.b{display:inline-block}.b.pr{background:var(--pr)}.b.hl{background:var(--hl);color:#14181f}
+#note{flex:0 0 auto;padding:3px 8px;background:#101a2d;border-top:1px solid var(--bd);color:var(--mu);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+</style></head><body>
+<div id="app">
+  <div id="status">waiting for data…</div>
+  <div id="top"><table><colgroup id="cols"></colgroup><thead><tr id="head"></tr></thead><tbody id="rows"></tbody></table></div>
+  <div id="split-h" title="Drag to resize"></div>
+  <div id="bottom"><div id="tree"></div><div id="split-v" title="Drag to resize"></div>
+    <div id="bytes"><div id="tabs"></div><div id="hex"></div></div></div>
+  <div id="note">No field selected</div>
+</div>
+<script>
+"use strict";
+// ---- minimal Streamlit component protocol (no npm/build step) -------------------------------------------------
+function send(type, data){ window.parent.postMessage(Object.assign({isStreamlitMessage:true, type:type}, data||{}), "*"); }
+function setValue(v){ send("streamlit:setComponentValue", {value:v, dataType:"json"}); }
+let lastHeight = 0;
+function setHeight(h){ if(h && h !== lastHeight){ lastHeight = h; send("streamlit:setFrameHeight", {height:h}); } }
+
+const COLS = [["No.",52],["Time",86],["Source",150],["Destination",150],["Protocol",74],["Length",58],["Info",0],["Flow",48],["Verdict",96]];
+const LS = "aiNidsWsLayout.v1";
+let layout = {topH: 300, leftPct: 55};
+try { Object.assign(layout, JSON.parse(localStorage.getItem(LS) || "{}")); } catch(e) {}
+const $ = id => document.getElementById(id);
+const EXPANDED = new Map();            // node key -> bool (remembered across packets, like Wireshark)
+let A = null, sel = null, detail = null, selNode = null, curSrc = 0, builtFor = null, hexSpans = [], ascSpans = [];
+let sentSel = null, firstRender = true;
+
+function saveLayout(){ try{ localStorage.setItem(LS, JSON.stringify(layout)); }catch(e){} }
+function applyLayout(){
+  const total = window.innerHeight - 40;
+  layout.topH = Math.max(80, Math.min(layout.topH, total - 100));
+  $("top").style.height = layout.topH + "px";
+  $("tree").style.flexBasis = layout.leftPct + "%";
+}
+// ---- splitters ----------------------------------------------------------------------------------------------
+function drag(el, onMove){
+  el.addEventListener("mousedown", ev => {
+    ev.preventDefault();
+    const mv = e => onMove(e), up = () => { window.removeEventListener("mousemove", mv); window.removeEventListener("mouseup", up); saveLayout(); };
+    window.addEventListener("mousemove", mv); window.addEventListener("mouseup", up);
+  });
+}
+drag($("split-h"), e => { layout.topH = e.clientY - $("top").getBoundingClientRect().top; applyLayout(); });
+drag($("split-v"), e => { const r = $("bottom").getBoundingClientRect(); layout.leftPct = Math.max(15, Math.min(85, (e.clientX - r.left) / r.width * 100)); applyLayout(); });
+window.addEventListener("resize", applyLayout);
+
+// ---- packet list --------------------------------------------------------------------------------------------
+function buildHead(){
+  $("cols").innerHTML = COLS.map(c => `<col style="${c[1] ? "width:" + c[1] + "px" : ""}">`).join("");
+  const head = $("head"); head.textContent = "";
+  COLS.forEach(c => { const th = document.createElement("th"); th.textContent = c[0]; head.appendChild(th); });
+}
+function cell(tr, text, cls){ const td = document.createElement("td"); td.textContent = text == null ? "" : String(text); if(cls) td.className = cls; td.title = td.textContent; tr.appendChild(td); }
+function renderRows(rows){
+  const top = $("top"), atBottom = top.scrollTop + top.clientHeight >= top.scrollHeight - 6, keep = top.scrollTop;
+  const tb = $("rows"), frag = document.createDocumentFragment();
+  rows.forEach(r => {
+    const tr = document.createElement("tr");
+    tr.className = "c-" + (r.color || "") + (r.d ? "" : " nd") + (r.id === sel ? " sel" : "");
+    tr.dataset.id = r.id;
+    cell(tr, r.id); cell(tr, r.time); cell(tr, r.src); cell(tr, r.dst); cell(tr, r.proto); cell(tr, r.len); cell(tr, r.info);
+    cell(tr, r.flow); cell(tr, r.verdict, (r.verdict || "").startsWith("ATTACK") ? "v-attack" : "");
+    frag.appendChild(tr);
+  });
+  tb.textContent = ""; tb.appendChild(frag);
+  if(firstRender || (A.follow && atBottom && sel === null)) top.scrollTop = top.scrollHeight; else top.scrollTop = keep;
+  if(sel !== null){ const tr = tb.querySelector(`tr[data-id="${sel}"]`); if(tr && firstRender){ tr.scrollIntoView({block:"nearest"}); } }
+}
+$("rows").addEventListener("click", e => { const tr = e.target.closest("tr"); if(tr) choose(parseInt(tr.dataset.id, 10)); });
+$("top").tabIndex = 0;
+$("top").addEventListener("keydown", e => {
+  const trs = Array.from($("rows").children); if(!trs.length) return;
+  let i = trs.findIndex(t => parseInt(t.dataset.id, 10) === sel);
+  if(e.key === "ArrowDown") i = Math.min(trs.length - 1, i + 1); else if(e.key === "ArrowUp") i = Math.max(0, i < 0 ? 0 : i - 1);
+  else if(e.key === "Home") i = 0; else if(e.key === "End") i = trs.length - 1; else return;
+  e.preventDefault(); choose(parseInt(trs[i].dataset.id, 10)); trs[i].scrollIntoView({block:"nearest"});
+});
+function choose(id){
+  if(id === sel) return;
+  sel = id; selNode = null;
+  document.querySelectorAll("#rows tr.sel").forEach(t => t.classList.remove("sel"));
+  const tr = $("rows").querySelector(`tr[data-id="${id}"]`); if(tr) tr.classList.add("sel");
+  if(!detail || detail.id !== id){ $("tree").innerHTML = '<div class="empty">Loading packet ' + id + '…</div>'; }
+  if(sentSel !== id){ sentSel = id; setValue({selected:id, nonce:Date.now()}); }
+}
+
+// ---- protocol tree --------------------------------------------------------------------------------------------
+function keyOf(n){ return n.n || n.l; }
+function isOpen(n, depth){ const k = keyOf(n); if(EXPANDED.has(k)) return EXPANDED.get(k); return n.k === "p" && depth === 0; }
+function buildTree(){
+  const box = $("tree"); box.textContent = "";
+  if(!detail){ box.innerHTML = '<div class="empty">Select a packet in the list.</div>'; return; }
+  if(!detail.nodes){ const m = document.createElement("div"); m.className = "empty"; m.textContent = detail.message || "No TShark dissection for this packet yet."; box.appendChild(m); return; }
+  const frag = document.createDocumentFragment();
+  const walk = (nodes, depth, parentNode, show) => nodes.forEach(n => {
+    if(n.h && !A.showHidden) return;
+    const row = document.createElement("div"); row.className = "tn" + (n.k === "p" ? " p" : ""); row.style.paddingLeft = (6 + depth * 16) + "px";
+    row._node = n; row._parent = parentNode; row.style.display = show ? "" : "none";
+    const ar = document.createElement("span"); ar.className = "ar"; const open = n.c.length ? isOpen(n, depth) : false;
+    ar.textContent = n.c.length ? (open ? "▼" : "▶") : ""; row.appendChild(ar);
+    const lab = document.createElement("span"); lab.textContent = n.l; row.appendChild(lab);
+    if(n.h){ const h = document.createElement("span"); h.className = "hid"; h.textContent = "  [hidden]"; row.appendChild(h); }
+    row._open = open; row._depth = depth;
+    frag.appendChild(row);
+    if(n.c.length) walk(n.c, depth + 1, n, show && open);
+  });
+  walk(detail.nodes, 0, null, true);
+  box.appendChild(frag);
+}
+$("tree").addEventListener("click", e => {
+  const row = e.target.closest(".tn"); if(!row) return;
+  if(e.target.classList.contains("ar") && row._node.c.length){ toggle(row); return; }
+  selectNode(row);
+});
+$("tree").addEventListener("dblclick", e => { const row = e.target.closest(".tn"); if(row && row._node.c.length) toggle(row); });
+function toggle(row){
+  const n = row._node, open = !row._open; EXPANDED.set(keyOf(n), open);
+  const rows = Array.from($("tree").children), start = rows.indexOf(row), byNode = new Map(rows.map(r => [r._node, r]));
+  row._open = open; row.querySelector(".ar").textContent = open ? "▼" : "▶";
+  // recompute visibility of descendants (rows are in document order, so parents are decided first)
+  for(let i = start + 1; i < rows.length && rows[i]._depth > row._depth; i++){
+    const pr = byNode.get(rows[i]._parent);
+    rows[i].style.display = (pr && pr._open && pr.style.display !== "none") ? "" : "none";
+  }
+}
+function selectNode(row){
+  document.querySelectorAll("#tree .tn.on").forEach(t => t.classList.remove("on"));
+  row.classList.add("on"); selNode = row._node;
+  // nearest ancestor protocol range (lightly shaded)
+  let p = row._parent; while(p && p.s === undefined) { const pr = Array.from($("tree").children).find(r => r._node === p); p = pr ? pr._parent : null; }
+  selNode._proto = p || null;
+  if(selNode.s !== undefined && selNode.s !== curSrc && detail.sources[selNode.s]) { curSrc = selNode.s; buildTabs(); buildBytes(); }
+  paint(true);
+}
+
+// ---- bytes pane ---------------------------------------------------------------------------------------------
+const HEXCAP = 16384;
+function buildTabs(){
+  const t = $("tabs"); t.textContent = "";
+  if(!detail || !detail.sources || detail.sources.length < 2){ t.style.display = "none"; return; }
+  t.style.display = "flex";
+  detail.sources.forEach((s, i) => { const b = document.createElement("button"); b.textContent = s.name; b.className = i === curSrc ? "on" : ""; b.onclick = () => { curSrc = i; buildTabs(); buildBytes(); paint(false); }; t.appendChild(b); });
+}
+function buildBytes(){
+  const box = $("hex"); box.textContent = ""; hexSpans = []; ascSpans = [];
+  if(!detail){ box.innerHTML = '<div class="empty">Select a packet to see its bytes.</div>'; return; }
+  if(!detail.sources || !detail.sources[curSrc]){ box.innerHTML = '<div class="empty">No bytes retained for this packet (metadata-only retention or evicted).</div>'; return; }
+  const hex = detail.sources[curSrc].hex, n = hex.length >> 1, lim = Math.min(n, HEXCAP);
+  const bytes = new Uint8Array(lim); for(let i = 0; i < lim; i++) bytes[i] = parseInt(hex.substr(i * 2, 2), 16);
+  const frag = document.createDocumentFragment();
+  for(let off = 0; off < lim; off += 16){
+    const line = document.createElement("div");
+    const o = document.createElement("span"); o.className = "off"; o.textContent = off.toString(16).padStart(4, "0") + "  "; line.appendChild(o);
+    for(let j = 0; j < 16; j++){
+      const sp = document.createElement("span"); sp.className = "b";
+      if(off + j < lim){ sp.textContent = bytes[off + j].toString(16).padStart(2, "0"); hexSpans[off + j] = sp; } else sp.textContent = "  ";
+      line.appendChild(sp); line.appendChild(document.createTextNode(j === 7 ? "  " : " "));
+    }
+    line.appendChild(document.createTextNode(" "));
+    for(let j = 0; j < 16 && off + j < lim; j++){
+      const b = bytes[off + j], sp = document.createElement("span"); sp.className = "b asc";
+      sp.textContent = (b >= 32 && b < 127) ? String.fromCharCode(b) : "."; ascSpans[off + j] = sp; line.appendChild(sp);
+    }
+    frag.appendChild(line);
+  }
+  box.appendChild(frag);
+  if(n > lim){ const m = document.createElement("div"); m.className = "empty"; m.textContent = `… showing the first ${lim} of ${n} bytes`; box.appendChild(m); }
+}
+function paint(scroll){
+  hexSpans.forEach(s => s && s.classList.remove("hl", "pr")); ascSpans.forEach(s => s && s.classList.remove("hl", "pr"));
+  const note = $("note");
+  if(!selNode){ note.textContent = "No field selected"; return; }
+  const n = selNode, name = n.n ? n.n : "(text item)";
+  if(n.s === undefined){ note.textContent = `${name}: no byte range (generated by Wireshark, zero length, or not mapped to the captured bytes)`; return; }
+  const mark = (a, b, cls) => { for(let i = a; i < b; i++){ if(hexSpans[i]) hexSpans[i].classList.add(cls); if(ascSpans[i]) ascSpans[i].classList.add(cls); } };
+  const pr = n._proto; if(pr && pr.s === n.s) mark(pr.p, pr.p + pr.z, "pr");
+  mark(n.p, n.p + n.z, "hl");
+  const src = detail.sources[n.s] ? detail.sources[n.s].name : "?";
+  note.textContent = `${name}  ·  ${n.z} byte${n.z === 1 ? "" : "s"} at offset ${n.p} (0x${n.p.toString(16)}) in ${src}` + (n.vf ? "  ·  bytes verified" : "  ·  range inherited from its protocol") + (n.bf ? "  ·  bit field (whole bytes shown)" : "");
+  if(scroll && hexSpans[n.p]) hexSpans[n.p].scrollIntoView({block:"nearest"});
+}
+
+// ---- render entry point -------------------------------------------------------------------------------------
+function applyDetail(d){
+  const same = detail && d && detail.id === d.id && detail.rev === d.rev;
+  detail = d; if(same && builtFor === d.id + ":" + d.rev) return;
+  builtFor = d ? d.id + ":" + d.rev : null; selNode = null; curSrc = 0;
+  buildTabs(); buildBytes(); buildTree(); $("note").textContent = d && d.title ? d.title : "No field selected";
+}
+function render(args){
+  A = args;
+  if(firstRender){ buildHead(); applyLayout(); }
+  setHeight(A.height || 760);
+  $("status").textContent = A.status || "";
+  if(A.selected !== undefined && A.selected !== null && A.selected !== sel && A.selected !== sentSel){ sel = A.selected; sentSel = sel; }
+  renderRows(A.rows || []);
+  if(A.detail && A.detail.id === sel) applyDetail(A.detail);
+  else if(sel === null) applyDetail(null);
+  firstRender = false;
+}
+window.addEventListener("message", ev => { if(ev.data && ev.data.type === "streamlit:render") render(ev.data.args || {}); });
+send("streamlit:componentReady", {apiVersion: 1});
+</script></body></html>

@@ -1,0 +1,18 @@
+.DS_Store
+.venv/
+__pycache__/
+**/__pycache__/
+.pytest_cache/
+.ipynb_checkpoints/
+
+# Captures and packet-store runtime data
+*.pcap
+*.pcapng
+live_ids/packets/
+live_ids/live_predictions.csv
+live_ids/replay_predictions.csv
+live_ids/flows.csv
+flows.csv
+
+# Runtime logs
+*.log

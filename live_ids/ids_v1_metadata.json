@@ -1,0 +1,62 @@
+{
+  "version": "V1",
+  "dataset": "CICIDS2017 MachineLearningCVE",
+  "task": "binary flow classification",
+  "development_files": [
+    "Monday-WorkingHours.pcap_ISCX.csv",
+    "Tuesday-WorkingHours.pcap_ISCX.csv",
+    "Wednesday-workingHours.pcap_ISCX.csv",
+    "Thursday-WorkingHours-Morning-WebAttacks.pcap_ISCX.csv",
+    "Thursday-WorkingHours-Afternoon-Infilteration.pcap_ISCX.csv"
+  ],
+  "final_test_files": [
+    "Friday-WorkingHours-Morning.pcap_ISCX.csv",
+    "Friday-WorkingHours-Afternoon-PortScan.pcap_ISCX.csv",
+    "Friday-WorkingHours-Afternoon-DDos.pcap_ISCX.csv"
+  ],
+  "n_features": 48,
+  "model": "RandomForestClassifier",
+  "n_estimators": 200,
+  "random_state": 42,
+  "decision_threshold": 0.6499999999999999,
+  "unseen_family_model": {
+    "training": "Monday\u2013Thursday",
+    "training_rows": 603817,
+    "validation_rows": 488224,
+    "friday_metrics": {
+      "threshold": 0.6499999999999999,
+      "accuracy": 0.5891730477998421,
+      "precision": 0.5310734463276836,
+      "recall": 0.0003253461995064429,
+      "f1": 0.0006502940159114493,
+      "roc_auc": 0.7122599181208046,
+      "pr_auc": 0.6743531971783162,
+      "TN": 414239.0,
+      "FP": 83.0,
+      "FN": 288829.0,
+      "TP": 94.0,
+      "FPR": 0.0002003272816794667
+    },
+    "artifact": "artifacts\\ids_v1_unseen_family_pipeline.joblib"
+  },
+  "full_data_model": {
+    "training": "Monday\u2013Thursday + Friday",
+    "training_rows": 944013,
+    "friday_training_inclusive_metrics": {
+      "threshold": 0.6499999999999999,
+      "accuracy": 0.9991453902978337,
+      "precision": 0.9982132736145095,
+      "recall": 0.9997092650983134,
+      "f1": 0.9989607092770099,
+      "roc_auc": 0.9999893734380555,
+      "pr_auc": 0.9999724693105304,
+      "TN": 413805.0,
+      "FP": 517.0,
+      "FN": 84.0,
+      "TP": 288839.0,
+      "FPR": 0.0012478217425094492
+    },
+    "artifact": "artifacts\\ids_v1_full_data_pipeline.joblib",
+    "evaluation_note": "Friday is included in training; these metrics are not a held-out generalization estimate."
+  }
+}

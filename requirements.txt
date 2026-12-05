@@ -1,0 +1,14 @@
+# Flow IDS + dashboard (existing)
+numpy>=1.24
+pandas>=2.0
+scikit-learn>=1.3
+joblib>=1.3
+plotly>=5.18
+streamlit>=1.35            # row selection / custom components
+streamlit-autorefresh>=1.0
+# Packet capture / inspection
+scapy>=2.5
+# Tests (playwright is only needed for the headless-browser tests: `playwright install chromium`)
+pytest>=7.4
+playwright>=1.40
+# NOT a pip package: TShark (Wireshark's CLI). macOS: `brew install wireshark`
